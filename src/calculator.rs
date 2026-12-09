@@ -101,6 +101,19 @@ impl Bindings for serde_json::Value {
     }
 }
 
+/// Which version of the Ruby gem to emulate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Dialect {
+    /// dentaku 4.2.x (Ruby >= 3.1, bigdecimal >= 3.1)
+    #[default]
+    Dentaku42,
+    /// dentaku 3.5.x on Ruby 2.7 (bigdecimal 2.0): no `NOT`/`!`/`xor`
+    /// operators nor `.member` access, operands cast through `to_s`,
+    /// no short-circuit in dependency analysis, float based
+    /// `ROUNDUP`/`ROUNDDOWN`, `nil[...]` raises...
+    Dentaku35,
+}
+
 /// Options of `Dentaku::Calculator.new(...)`.
 #[derive(Clone, Debug)]
 pub struct CalculatorOptions {
@@ -110,6 +123,7 @@ pub struct CalculatorOptions {
     pub nested_data_support: bool,
     pub raw_date_literals: bool,
     pub cache_ast: bool,
+    pub dialect: Dialect,
 }
 
 impl Default for CalculatorOptions {
@@ -120,6 +134,7 @@ impl Default for CalculatorOptions {
             nested_data_support: true,
             raw_date_literals: true,
             cache_ast: false,
+            dialect: Dialect::Dentaku42,
         }
     }
 }
@@ -165,6 +180,10 @@ impl Calculator {
 
     pub fn options(&self) -> &CalculatorOptions {
         &self.options
+    }
+
+    fn v35(&self) -> bool {
+        self.options.dialect == Dialect::Dentaku35
     }
 
     pub fn case_sensitive(&self) -> bool {
@@ -221,6 +240,10 @@ impl Calculator {
         {
             return Some(f);
         }
+        // dentaku 3.5 ships mul.rb but never requires it
+        if self.v35() && name == "mul" {
+            return None;
+        }
         functions::builtins().get(&name).cloned()
     }
 
@@ -248,10 +271,13 @@ impl Calculator {
             &TokenizeOptions {
                 aliases: &aliases,
                 raw_date_literals: self.options.raw_date_literals,
+                v35: self.v35(),
             },
         )?;
         let lookup = |name: &str| self.lookup_function(name);
-        let node = Arc::new(Parser::new(tokens, &lookup, self.options.case_sensitive).parse()?);
+        let node = Arc::new(
+            Parser::new(tokens, &lookup, self.options.case_sensitive, self.v35()).parse()?,
+        );
         if self.options.cache_ast {
             if let Ok(mut cache) = self.ast_cache.lock() {
                 cache.insert(expression.to_string(), node.clone());
@@ -349,7 +375,7 @@ impl Calculator {
         strict: bool,
     ) -> Result<Value> {
         let node = self.ast(expression)?;
-        let base = Scope::new(&self.memory, strict);
+        let base = Scope::new(&self.memory, strict).with_v35(self.v35());
         let scope = base.child(overlay);
         let unbound = node.dependencies(&scope);
         if !unbound.is_empty() {
@@ -394,7 +420,7 @@ impl Calculator {
     ) -> std::result::Result<Vec<String>, Error> {
         let node = self.ast(expression)?;
         let overlay = self.to_entries(data.bindings());
-        let base = Scope::new(&self.memory, false);
+        let base = Scope::new(&self.memory, false).with_v35(self.v35());
         let scope = base.child(&overlay);
         Ok(node.dependencies(&scope))
     }
@@ -451,7 +477,7 @@ impl Calculator {
         strict: bool,
     ) -> Result<IndexMap<String, std::result::Result<Value, Error>>> {
         let empty: IndexMap<String, Entry> = IndexMap::new();
-        let empty_scope = Scope::new(&empty, false);
+        let empty_scope = Scope::new(&empty, false).with_v35(self.v35());
 
         // parse everything first (a parse error aborts solve! in Ruby)
         let mut asts: IndexMap<String, std::result::Result<Arc<Node>, Error>> = IndexMap::new();
@@ -554,8 +580,8 @@ impl Calculator {
         asts: &IndexMap<String, std::result::Result<Arc<Node>, Error>>,
     ) -> Result<Vec<String>> {
         let empty: IndexMap<String, Entry> = IndexMap::new();
-        let memory_scope = Scope::new(&self.memory, false);
-        let empty_scope = Scope::new(&empty, false);
+        let memory_scope = Scope::new(&self.memory, false).with_v35(self.v35());
+        let empty_scope = Scope::new(&empty, false).with_v35(self.v35());
         let deps_of = |var: &str, scope: &Scope<'_>| -> Vec<String> {
             match asts.get(var) {
                 Some(Ok(node)) => node.dependencies(scope),
@@ -632,7 +658,7 @@ impl Calculator {
     fn add_memory_dependencies(&self, graph: &mut IndexMap<String, Vec<String>>, variable: &str) {
         if let Some(Entry::Formula(node)) = self.memory.get(variable) {
             let empty: IndexMap<String, Entry> = IndexMap::new();
-            let deps = node.dependencies(&Scope::new(&empty, false));
+            let deps = node.dependencies(&Scope::new(&empty, false).with_v35(self.v35()));
             graph.insert(variable.to_string(), deps.clone());
             for d in deps {
                 if !graph.contains_key(&d) {

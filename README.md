@@ -22,6 +22,21 @@ Acepta exactamente la misma sintaxis de fórmulas y reproduce su semántica:
   y las de `Math` (`SQRT LOG LOG10 LOG2 EXP SIN COS ... GAMMA ERF HYPOT ...`).
 - Datos anidados (`cliente.vip`), fechas (`2024-01-15 + DURATION(1, month)`), variables case-insensitive.
 
+## Dialecto dentaku 3.5 (Ruby 2.7)
+
+Por defecto se emula dentaku **4.2**. Para reproducir **dentaku 3.5.x sobre Ruby 2.7** (bigdecimal 2.0) exactamente:
+
+```rust
+use dentaku::{Calculator, CalculatorOptions, Dialect};
+let calc = Calculator::with_options(CalculatorOptions { dialect: Dialect::Dentaku35, ..Default::default() });
+```
+
+Replica el tokenizer/parser 3.5 (sin `NOT`/`!`/`xor` como operadores ni `.miembro`), el `cast` por `to_s`
+(los floats pasan a BigDecimal), la coerción Float→BigDecimal a 16 dígitos, la precisión de división de
+bigdecimal 2.0, `ROUNDUP`/`ROUNDDOWN` vía floats, `XOR` = exactamente uno, `nil[...]` → `NoMethodError`
+(`ErrorKind::Runtime`), dependencias sin short-circuit y la ausencia de `MUL`. Verificado contra la gema real
+(`tests/dentaku35.rs`, generado con `scripts/gen_dentaku35_fixtures.rb`).
+
 ## Uso
 
 ```rust

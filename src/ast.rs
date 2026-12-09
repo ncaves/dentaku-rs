@@ -62,6 +62,8 @@ pub(crate) struct Scope<'a> {
     pub strict: bool,
     /// `__static_dependencies`: never evaluate, report every branch
     pub static_mode: bool,
+    /// evaluate with dentaku 3.5 semantics
+    pub v35: bool,
 }
 
 impl<'a> Scope<'a> {
@@ -71,7 +73,13 @@ impl<'a> Scope<'a> {
             parent: None,
             strict,
             static_mode: false,
+            v35: false,
         }
+    }
+
+    pub fn with_v35(mut self, v35: bool) -> Self {
+        self.v35 = v35;
+        self
     }
 
     pub fn new_static(vars: &'a IndexMap<String, Entry>) -> Self {
@@ -80,6 +88,7 @@ impl<'a> Scope<'a> {
             parent: None,
             strict: false,
             static_mode: true,
+            v35: false,
         }
     }
 
@@ -89,6 +98,7 @@ impl<'a> Scope<'a> {
             parent: Some(self),
             strict: self.strict,
             static_mode: self.static_mode,
+            v35: self.v35,
         }
     }
 
@@ -311,20 +321,32 @@ impl Node {
 
     // ---------------------------------------------------------- constructors
 
-    fn valid_arith_operand(n: &Node) -> bool {
+    /// `node.dependencies.any?` at parse time: static in 4.x, a plain
+    /// (evaluating) dependency check with an empty context in 3.5.
+    fn has_dependencies(n: &Node, v35: bool) -> bool {
+        if v35 {
+            let empty = IndexMap::new();
+            !n.dependencies(&Scope::new(&empty, false).with_v35(true))
+                .is_empty()
+        } else {
+            !n.static_dependencies().is_empty()
+        }
+    }
+
+    fn valid_arith_operand(n: &Node, v35: bool) -> bool {
         // type first: it is cheap, the static dependency walk is not
         matches!(
             n.node_type(),
             None | Some(Type::Numeric) | Some(Type::Integer) | Some(Type::Array)
-        ) || !n.static_dependencies().is_empty()
+        ) || Node::has_dependencies(n, v35)
     }
 
-    fn valid_logical_operand(n: &Node) -> bool {
-        n.node_type() == Some(Type::Logical) || !n.static_dependencies().is_empty()
+    fn valid_logical_operand(n: &Node, v35: bool) -> bool {
+        n.node_type() == Some(Type::Logical) || Node::has_dependencies(n, v35)
     }
 
-    pub(crate) fn arithmetic(op: ArithOp, left: Node, right: Node) -> Result<Node> {
-        if !(Node::valid_arith_operand(&left) || left.node_type() == Some(Type::DateTime)) {
+    pub(crate) fn arithmetic(op: ArithOp, left: Node, right: Node, v35: bool) -> Result<Node> {
+        if !(Node::valid_arith_operand(&left, v35) || left.node_type() == Some(Type::DateTime)) {
             return Err(node_invalid(format!(
                 "{} requires operands that are numeric or compatible types, not {}",
                 op.class_name(),
@@ -332,7 +354,7 @@ impl Node {
             )));
         }
         let rt = right.node_type();
-        if !(Node::valid_arith_operand(&right)
+        if !(Node::valid_arith_operand(&right, v35)
             || rt == Some(Type::Duration)
             || rt == Some(Type::DateTime))
         {
@@ -349,8 +371,8 @@ impl Node {
         })
     }
 
-    pub(crate) fn percentage(child: Node) -> Result<Node> {
-        if !(Node::valid_arith_operand(&child) || child.node_type() == Some(Type::DateTime)) {
+    pub(crate) fn percentage(child: Node, v35: bool) -> Result<Node> {
+        if !(Node::valid_arith_operand(&child, v35) || child.node_type() == Some(Type::DateTime)) {
             return Err(node_invalid(
                 "Dentaku::AST::Percentage requires a numeric operand".into(),
             ));
@@ -358,8 +380,8 @@ impl Node {
         Ok(Node::Percentage(Box::new(child)))
     }
 
-    pub(crate) fn negation(child: Node) -> Result<Node> {
-        if !(child.node_type() == Some(Type::Numeric) || !child.static_dependencies().is_empty()) {
+    pub(crate) fn negation(child: Node, v35: bool) -> Result<Node> {
+        if !(child.node_type() == Some(Type::Numeric) || Node::has_dependencies(&child, v35)) {
             return Err(node_invalid(
                 "Dentaku::AST::Negation requires numeric operands".into(),
             ));
@@ -367,8 +389,8 @@ impl Node {
         Ok(Node::Negation(Box::new(child)))
     }
 
-    pub(crate) fn not(child: Node) -> Result<Node> {
-        if !Node::valid_logical_operand(&child) {
+    pub(crate) fn not(child: Node, v35: bool) -> Result<Node> {
+        if !Node::valid_logical_operand(&child, v35) {
             return Err(node_invalid(
                 "Dentaku::AST::Not requires a logical operand".into(),
             ));
@@ -376,13 +398,13 @@ impl Node {
         Ok(Node::Not(Box::new(child)))
     }
 
-    pub(crate) fn combinator(kind: &str, left: Node, right: Node) -> Result<Node> {
+    pub(crate) fn combinator(kind: &str, left: Node, right: Node, v35: bool) -> Result<Node> {
         let class = match kind {
             "and" => "Dentaku::AST::And",
             "or" => "Dentaku::AST::Or",
             _ => "Dentaku::AST::ExclusiveOr",
         };
-        if !Node::valid_logical_operand(&left) || !Node::valid_logical_operand(&right) {
+        if !Node::valid_logical_operand(&left, v35) || !Node::valid_logical_operand(&right, v35) {
             return Err(node_invalid(format!("{} requires logical operands", class)));
         }
         let (l, r) = (Box::new(left), Box::new(right));
@@ -473,6 +495,12 @@ impl Node {
                 self.collect_binary_dependencies(scope, &mut out, &mut seen);
                 out
             }
+            Node::And(left, right) | Node::Or(left, right) if scope.v35 => {
+                // 3.5: plain union, no short-circuit analysis
+                let mut d = left.dependencies(scope);
+                d.extend(right.dependencies(scope));
+                uniq(d)
+            }
             Node::And(left, right) => combinator_dependencies(true, left, right, scope),
             Node::Or(left, right) => combinator_dependencies(false, left, right, scope),
             Node::Percentage(n)
@@ -553,6 +581,8 @@ impl Node {
                 Some(Entry::Formula(n)) => n.value(scope),
             },
             Node::Arithmetic { op, left, right } => eval_arithmetic(*op, left, right, scope),
+            Node::Percentage(n) if scope.v35 => crate::compat35::percentage(&n.value(scope)?),
+            Node::Negation(n) if scope.v35 => crate::compat35::negation(&n.value(scope)?),
             Node::Percentage(n) => {
                 let v = arith_cast(&n.value(scope)?, "%", "Dentaku::AST::Percentage")?;
                 simple_mul(&v, &Value::Float(0.01))
@@ -565,7 +595,23 @@ impl Node {
                 eval_bitwise(*op, left.value(scope)?, right.value(scope)?)
             }
             Node::Comparator { op, left, right } => {
-                eval_comparator(*op, left.value(scope)?, right.value(scope)?)
+                eval_comparator(*op, left.value(scope)?, right.value(scope)?, scope.v35)
+            }
+            Node::And(l, r) if scope.v35 => {
+                let v = l.value(scope)?;
+                if v.truthy() {
+                    r.value(scope)
+                } else {
+                    Ok(v)
+                }
+            }
+            Node::Or(l, r) if scope.v35 => {
+                let v = l.value(scope)?;
+                if v.truthy() {
+                    Ok(v)
+                } else {
+                    r.value(scope)
+                }
             }
             Node::And(l, r) => eval_combinator(true, l, r, scope),
             Node::Or(l, r) => eval_combinator(false, l, r, scope),
@@ -575,6 +621,12 @@ impl Node {
                 Ok(Value::Bool(a ^ b))
             }
             Node::Not(n) => Ok(Value::Bool(!n.value(scope)?.truthy())),
+            Node::Access(s, i) if scope.v35 => {
+                // 3.5: `structure[index]`, no nil-safety
+                let structure = s.value(scope)?;
+                let index = i.value(scope)?;
+                access_read_v35(&structure, &index)
+            }
             Node::Access(s, i) => {
                 let structure = s.value(scope)?;
                 if structure.is_nil() {
@@ -678,7 +730,7 @@ fn case_dependencies(
         d.extend(else_deps());
         d
     };
-    let prunable = switch.is_pure() && conditions.iter().all(|(w, _)| w.is_pure());
+    let prunable = !scope.v35 && switch.is_pure() && conditions.iter().all(|(w, _)| w.is_pure());
     if scope.static_mode || !prunable {
         return all();
     }
@@ -797,7 +849,44 @@ fn to_decimal_value(v: &Value) -> Result<crate::decimal::Decimal> {
     }
 }
 
+fn eval_arithmetic_v35(op: ArithOp, left: &Node, right: &Node, scope: &Scope<'_>) -> Result<Value> {
+    use crate::compat35 as c;
+    let class = op.class_name();
+    let sym = op.symbol();
+    match op {
+        ArithOp::Div | ArithOp::Mod => {
+            let rv = right.value(scope)?;
+            let lv = left.value(scope)?;
+            c::div_or_mod(op == ArithOp::Div, &lv, &rv, class)
+        }
+        _ => {
+            let lv = left.value(scope)?;
+            let rv = right.value(scope)?;
+            if matches!(op, ArithOp::Add | ArithOp::Sub)
+                && (left.node_type() == Some(Type::DateTime) || datetime::is_datetime(&lv))
+            {
+                return if op == ArithOp::Add {
+                    datetime::date_add(&lv, &rv)
+                } else {
+                    datetime::date_sub(&lv, &rv)
+                };
+            }
+            let l = c::cast(&lv, sym, class)?;
+            let r = c::cast(&rv, sym, class)?;
+            match op {
+                ArithOp::Add => c::arith(BinOp::Add, &l, &r),
+                ArithOp::Sub => c::arith(BinOp::Sub, &l, &r),
+                ArithOp::Mul => c::arith(BinOp::Mul, &l, &r),
+                _ => c::pow(&l, &r),
+            }
+        }
+    }
+}
+
 fn eval_arithmetic(op: ArithOp, left: &Node, right: &Node, scope: &Scope<'_>) -> Result<Value> {
+    if scope.v35 {
+        return eval_arithmetic_v35(op, left, right, scope);
+    }
     let class = op.class_name();
     match op {
         ArithOp::Add | ArithOp::Sub => {
@@ -985,9 +1074,15 @@ fn responds_to_ordering(v: &Value) -> bool {
     )
 }
 
-fn eval_comparator(op: CmpOp, l: Value, r: Value) -> Result<Value> {
-    let l = cmp_cast(l);
-    let r = cmp_cast(r);
+fn eval_comparator(op: CmpOp, l: Value, r: Value, v35: bool) -> Result<Value> {
+    let (l, r) = if v35 {
+        (
+            crate::compat35::comparator_cast(l),
+            crate::compat35::comparator_cast(r),
+        )
+    } else {
+        (cmp_cast(l), cmp_cast(r))
+    };
     match op {
         CmpOp::Eq => return Ok(Value::Bool(l.ruby_eq(&r))),
         CmpOp::Ne => return Ok(Value::Bool(!l.ruby_eq(&r))),
@@ -1110,4 +1205,52 @@ fn member_read(structure: &Value, member: &str, case_sensitive: bool) -> Result<
         ));
     }
     Err(Error::invalid_value(message))
+}
+
+/// `structure[index]` as plain Ruby (dentaku 3.5 `Access`).
+fn access_read_v35(structure: &Value, index: &Value) -> Result<Value> {
+    use crate::compat35::runtime;
+    match structure {
+        Value::Nil => Err(runtime(
+            "NoMethodError",
+            "undefined method `[]' for nil:NilClass",
+        )),
+        Value::Integer(n) => {
+            // Integer#[] is bit reference
+            let i = index_to_i64(index).map_err(|e| runtime("TypeError", e.message()))?;
+            Ok(Value::from(if i < 0 {
+                0
+            } else {
+                ((n >> (i as usize)) & BigInt::from(1))
+                    .to_i64()
+                    .unwrap_or(0)
+            }))
+        }
+        Value::Array(_) | Value::String(_) => {
+            if matches!(structure, Value::Array(_))
+                && !matches!(
+                    index,
+                    Value::Integer(_) | Value::Float(_) | Value::Decimal(_)
+                )
+            {
+                return Err(runtime(
+                    "TypeError",
+                    format!(
+                        "no implicit conversion of {} into Integer",
+                        index.ruby_class()
+                    ),
+                ));
+            }
+            access_read(structure, index)
+        }
+        Value::Hash(_) => access_read(structure, index),
+        other => Err(runtime(
+            "NoMethodError",
+            format!(
+                "undefined method `[]' for {}:{}",
+                other.inspect(),
+                other.ruby_class()
+            ),
+        )),
+    }
 }

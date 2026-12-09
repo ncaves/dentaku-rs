@@ -93,6 +93,8 @@ impl Token {
 pub(crate) struct TokenizeOptions<'a> {
     pub aliases: &'a IndexMap<String, Vec<String>>,
     pub raw_date_literals: bool,
+    /// dentaku 3.5 scanners
+    pub v35: bool,
 }
 
 macro_rules! scanner_regex {
@@ -121,6 +123,8 @@ scanner_regex!(re_hexadecimal, r"0x[0-9a-f]+\b");
 scanner_regex!(re_double_quoted, r#""[^"]*""#);
 scanner_regex!(re_single_quoted, r"'[^']*'");
 scanner_regex!(re_negate, r"-");
+// 3.5: no `xor`, and the scanner has no condition
+scanner_regex!(re_combinator_v35, r"(?:and|or|&&|\|\|)[ \t\r\n\f\v]");
 scanner_regex!(re_combinator, r"(?:and|or|xor|&&|\|\|)[ \t\r\n\f\v]");
 scanner_regex!(re_operator, r"\^|\+|-|\*|/|%|\||&|<<|>>");
 scanner_regex!(re_grouping, r"\(|\)|,");
@@ -231,6 +235,18 @@ fn operand_expected(last: Option<&Token>) -> bool {
     }
 }
 
+/// dentaku 3.5's negate condition
+fn negate_expected_v35(last: Option<&Token>) -> bool {
+    matches!(
+        last,
+        None | Some(Token::Operator(_))
+            | Some(Token::Comparator(_))
+            | Some(Token::Combinator(_))
+            | Some(Token::Grouping(GroupingTok::Open))
+            | Some(Token::Grouping(GroupingTok::Comma))
+    )
+}
+
 fn strip_quotes(raw: &str, q: char) -> String {
     let s = raw.strip_prefix(q).unwrap_or(raw);
     s.strip_suffix(q).unwrap_or(s).to_string()
@@ -241,6 +257,7 @@ fn scan(
     rest: &str,
     last: Option<&Token>,
     raw_date_literals: bool,
+    v35: bool,
 ) -> Result<Option<(usize, Vec<Token>)>> {
     if let Some(m) = find_word(re_null(), rest, false) {
         return Ok(Some((m.len(), vec![Token::Null])));
@@ -270,13 +287,25 @@ fn scan(
     if let Some(m) = find(re_single_quoted(), rest) {
         return Ok(Some((m.len(), vec![Token::Str(strip_quotes(m, '\''))])));
     }
-    if operand_expected(last) {
+    let negate_ok = if v35 {
+        negate_expected_v35(last)
+    } else {
+        operand_expected(last)
+    };
+    if negate_ok {
         if let Some(m) = find(re_negate(), rest) {
             return Ok(Some((m.len(), vec![Token::Operator(OperatorTok::Negate)])));
         }
     }
-    if !operand_expected(last) {
-        if let Some(m) = find(re_combinator(), rest) {
+    let combinator = if v35 {
+        find(re_combinator_v35(), rest)
+    } else if !operand_expected(last) {
+        find(re_combinator(), rest)
+    } else {
+        None
+    };
+    {
+        if let Some(m) = combinator {
             let tok = match m.trim().to_lowercase().as_str() {
                 "and" | "&&" => CombinatorTok::And,
                 "or" | "||" => CombinatorTok::Or,
@@ -285,7 +314,7 @@ fn scan(
             return Ok(Some((m.len(), vec![Token::Combinator(tok)])));
         }
     }
-    if operand_expected(last) {
+    if !v35 && operand_expected(last) {
         if let Some(len) = logical_not_len(rest) {
             return Ok(Some((len, vec![Token::Combinator(CombinatorTok::Not)])));
         }
@@ -336,7 +365,7 @@ fn scan(
             | Some(Token::RBracket)
             | Some(Token::Grouping(GroupingTok::Close))
     );
-    if member_ok {
+    if member_ok && !v35 {
         if let Some(m) = find(re_member_access(), rest) {
             return Ok(Some((
                 m.len(),
@@ -395,14 +424,14 @@ fn scan(
 
 pub(crate) fn tokenize(input: &str, options: &TokenizeOptions<'_>) -> Result<Vec<Token>> {
     let stripped = strip_comments(input);
-    let replaced = replace_aliases(&stripped, options.aliases);
+    let replaced = replace_aliases(&stripped, options.aliases, options.v35);
     let mut rest: &str = &replaced;
     let mut tokens: Vec<Token> = Vec::new();
     let mut nesting: i64 = 0;
     let mut after_whitespace = false;
 
     while !rest.is_empty() {
-        let scanned = scan(rest, tokens.last(), options.raw_date_literals)?;
+        let scanned = scan(rest, tokens.last(), options.raw_date_literals, options.v35)?;
         let (len, new_tokens) = match scanned {
             Some(s) => s,
             None => return Err(parse_error(rest)),
@@ -490,7 +519,7 @@ fn is_punct(c: char) -> bool {
 }
 
 /// `Tokenizer#replace_aliases`: `alias(` is rewritten to `canonical(`.
-fn replace_aliases(input: &str, aliases: &IndexMap<String, Vec<String>>) -> String {
+fn replace_aliases(input: &str, aliases: &IndexMap<String, Vec<String>>, v35: bool) -> String {
     let values: Vec<String> = aliases
         .values()
         .flatten()
@@ -499,7 +528,9 @@ fn replace_aliases(input: &str, aliases: &IndexMap<String, Vec<String>>) -> Stri
     if values.is_empty() {
         return input.to_string();
     }
-    let re = match Regex::new(&format!(r"(?i)({})(?=\s*\()", values.join("|"))) {
+    // 3.5 requires the `(` right after the alias
+    let lookahead = if v35 { r"(?=\()" } else { r"(?=\s*\()" };
+    let re = match Regex::new(&format!(r"(?i)({}){}", values.join("|"), lookahead)) {
         Ok(r) => r,
         Err(_) => return input.to_string(),
     };
@@ -551,6 +582,7 @@ mod tests {
             &TokenizeOptions {
                 aliases: &aliases,
                 raw_date_literals: true,
+                v35: false,
             },
         )
         .unwrap()
@@ -587,6 +619,7 @@ mod tests {
             &TokenizeOptions {
                 aliases: &aliases,
                 raw_date_literals: true,
+                v35: false,
             },
         )
         .unwrap();

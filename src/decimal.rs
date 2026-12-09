@@ -16,6 +16,7 @@ pub(crate) enum Rounding {
     Floor,
     Ceil,
     HalfUp,
+    Down,
 }
 
 /// value = mantissa * 10^(-scale); always normalized (no trailing zeros in
@@ -246,6 +247,88 @@ impl Decimal {
         Decimal::new(if neg { -q } else { q }, t)
     }
 
+    /// `BigDecimal#/` as implemented by bigdecimal 2.0 (Ruby 2.7): the
+    /// quotient keeps `9 * (W - (Ea - Eb + 1))` decimals, where `E` is the
+    /// exponent and `P` the precision of each operand counted in 9-digit
+    /// words and `W = max(Pa + |Ea|, Pb + |Eb|) + 1`; the last digit is
+    /// rounded half-up. `other` must be non zero.
+    pub fn ruby_div_v2(&self, other: &Decimal) -> Decimal {
+        if self.is_zero() {
+            return Decimal::zero();
+        }
+        let (ea, pa) = self.words();
+        let (eb, pb) = other.words();
+        let w = (pa + ea.abs()).max(pb + eb.abs()) + 1;
+        let frac = 9 * (w - (ea - eb + 1));
+        // truncated quotient (long division keeps `frac` decimals)
+        let neg = self.is_negative() != other.is_negative();
+        let (a, b) = (self.abs(), other.abs());
+        let sig = (frac + a.exponent() - b.exponent() + 3).max(3);
+        let q = a
+            .div_significant_trunc(&b, sig)
+            .round_to_scale(frac, Rounding::Down);
+        // VpInternalRound: rounds on an *estimate* of the next word,
+        // BASE * leading_word(remainder) / leading_word(divisor)
+        let rem = a.sub(&q.mul(&b));
+        let q = if !rem.is_zero() {
+            let v = BigInt::from(1_000_000_000u64) * rem.leading_word() / b.leading_word();
+            if v >= BigInt::from(500_000_000u64) {
+                q.add(&Decimal::new(BigInt::from(1u8), frac))
+            } else {
+                q
+            }
+        } else {
+            q
+        };
+        if neg {
+            q.neg()
+        } else {
+            q
+        }
+    }
+
+    /// Most significant 9-digit word (aligned to the decimal point), as BigDecimal stores it.
+    fn leading_word(&self) -> BigInt {
+        let (e, _) = self.words();
+        // the word with exponent e holds digits 10^(9(e-1)) .. 10^(9e)-1
+        let shifted = self
+            .abs()
+            .mul(&Decimal::new(BigInt::from(1u8), 9 * (e - 1)));
+        shifted.trunc_bigint() % BigInt::from(1_000_000_000u64)
+    }
+
+    /// Quotient truncated (not rounded) to `sig` significant digits.
+    fn div_significant_trunc(&self, other: &Decimal, sig: i64) -> Decimal {
+        if self.is_zero() {
+            return Decimal::zero();
+        }
+        let ma = self.mantissa.abs();
+        let mb = other.mantissa.abs();
+        let t = sig + 2 - (self.exponent() - other.exponent());
+        let k = t - self.scale + other.scale;
+        let (num, den) = if k >= 0 {
+            (ma * pow10(k as u64), mb)
+        } else {
+            (ma, mb * pow10((-k) as u64))
+        };
+        Decimal::new(num / den, t)
+    }
+
+    /// (exponent, precision) in BigDecimal's internal 9-digit words.
+    fn words(&self) -> (i64, i64) {
+        let ceil9 = |a: i64| -((-a).div_euclid(9));
+        if self.is_zero() {
+            return (0, 1);
+        }
+        let e = ceil9(self.exponent());
+        let low = if self.scale > 0 {
+            -ceil9(self.scale)
+        } else {
+            (-self.scale).div_euclid(9)
+        };
+        (e, e - low)
+    }
+
     /// `BigDecimal#%` (floored modulo, sign of the divisor).
     pub fn mod_floor(&self, other: &Decimal) -> Decimal {
         let (a, b, s) = self.aligned(other);
@@ -262,6 +345,7 @@ impl Decimal {
         let q = match mode {
             Rounding::Floor => m.div_floor(&p),
             Rounding::Ceil => -((-m).div_floor(&p)),
+            Rounding::Down => m / &p,
             Rounding::HalfUp => {
                 let (q, r) = m.div_rem(&p);
                 if r.abs() * 2u8 >= p {

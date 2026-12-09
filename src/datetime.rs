@@ -287,6 +287,23 @@ fn add_months(b: &Value, months: i64) -> Result<Value> {
     }
 }
 
+/// dentaku 3.5 matches the unit with unanchored regexps (`/years?/`, ...)
+pub(crate) fn duration_unit_unanchored(unit: &str) -> Result<DurationUnit> {
+    let u = unit.to_lowercase();
+    if u.contains("year") {
+        Ok(DurationUnit::Year)
+    } else if u.contains("month") {
+        Ok(DurationUnit::Month)
+    } else if u.contains("day") {
+        Ok(DurationUnit::Day)
+    } else {
+        Err(Error::incompatible(format!(
+            "'{}' is not a valid duration unit",
+            unit
+        )))
+    }
+}
+
 pub(crate) fn duration_unit(unit: &str) -> Result<DurationUnit> {
     match unit.to_lowercase().as_str() {
         "year" | "years" => Ok(DurationUnit::Year),

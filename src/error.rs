@@ -59,6 +59,10 @@ pub enum ErrorKind {
     Cyclic,
     /// Raised by user supplied functions via [`Error::custom`].
     Custom,
+    /// A plain Ruby exception (`NoMethodError`, `TypeError`, ...) that the
+    /// emulated dentaku version would not wrap in a `Dentaku::Error`
+    /// (only produced by [`crate::Dialect::Dentaku35`]).
+    Runtime(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]

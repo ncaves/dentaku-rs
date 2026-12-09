@@ -390,7 +390,8 @@ pub(crate) fn dependencies(def: &FunctionDef, args: &[Node], scope: &Scope<'_>) 
     };
     match b {
         Builtin::If => {
-            if scope.static_mode || !args[0].is_pure() {
+            // 3.5 always evaluates the predicate (no purity check)
+            if !scope.v35 && (scope.static_mode || !args[0].is_pure()) {
                 return uniq(all());
             }
             match args[0].value(scope) {
@@ -515,8 +516,17 @@ fn logical_arg(function: &str, v: &Value) -> Result<bool> {
     }
 }
 
-fn length_arg(v: &Value) -> Result<i64> {
-    num::to_i64(&ensure_numeric(v)?)
+/// `ensure_numeric!` (4.x) or `Function.numeric` (3.5)
+fn numeric_fn(v35: bool) -> fn(&Value) -> Result<Value> {
+    if v35 {
+        crate::compat35::function_numeric
+    } else {
+        ensure_numeric
+    }
+}
+
+fn length_arg(v: &Value, v35: bool) -> Result<i64> {
+    num::to_i64(&numeric_fn(v35)(v)?)
 }
 
 fn negative_argument(function: &str, what: &str) -> Error {
@@ -564,8 +574,24 @@ fn call_builtin(b: Builtin, args: &[Node], scope: &Scope<'_>) -> Result<Value> {
             })?;
             Ok(Value::Duration(Duration {
                 value: Box::new(value),
-                unit: crate::datetime::duration_unit(unit)?,
+                unit: if scope.v35 {
+                    crate::datetime::duration_unit_unanchored(unit)?
+                } else {
+                    crate::datetime::duration_unit(unit)?
+                },
             }))
+        }
+        Builtin::Xor if scope.v35 => {
+            let mut count = 0usize;
+            for a in args {
+                if logical_arg("XOR", &a.value(scope)?)? {
+                    count += 1;
+                    if count > 1 {
+                        break;
+                    }
+                }
+            }
+            Ok(Value::Bool(count == 1))
         }
         Builtin::Xor => {
             let mut count = 0usize;
@@ -673,12 +699,12 @@ fn call_builtin(b: Builtin, args: &[Node], scope: &Scope<'_>) -> Result<Value> {
         }
         Builtin::Math(m) => {
             let values = eval_all(args, scope)?;
-            call_math(m, &values)
+            call_math(m, &values, scope.v35)
         }
         // registered lambdas: every argument is evaluated first
         _ => {
             let values = eval_all(args, scope)?;
-            call_lambda(b, values)
+            call_lambda(b, values, scope.v35)
         }
     }
 }
@@ -687,7 +713,7 @@ fn string_function(b: Builtin, args: &[Node], scope: &Scope<'_>) -> Result<Value
     match b {
         Builtin::Left => {
             let s = args[0].value(scope)?.to_ruby_s();
-            let len = length_arg(&args[1].value(scope)?)?;
+            let len = length_arg(&args[1].value(scope)?, scope.v35)?;
             if len < 0 {
                 return Err(negative_argument("LEFT", "length"));
             }
@@ -695,7 +721,7 @@ fn string_function(b: Builtin, args: &[Node], scope: &Scope<'_>) -> Result<Value
         }
         Builtin::Right => {
             let s = args[0].value(scope)?.to_ruby_s();
-            let len = length_arg(&args[1].value(scope)?)?;
+            let len = length_arg(&args[1].value(scope)?, scope.v35)?;
             if len < 0 {
                 return Err(negative_argument("RIGHT", "length"));
             }
@@ -703,11 +729,11 @@ fn string_function(b: Builtin, args: &[Node], scope: &Scope<'_>) -> Result<Value
         }
         Builtin::Mid => {
             let s = args[0].value(scope)?.to_ruby_s();
-            let offset = length_arg(&args[1].value(scope)?)?;
+            let offset = length_arg(&args[1].value(scope)?, scope.v35)?;
             if offset < 0 {
                 return Err(negative_argument("MID", "offset"));
             }
-            let len = length_arg(&args[2].value(scope)?)?;
+            let len = length_arg(&args[2].value(scope)?, scope.v35)?;
             if len < 0 {
                 return Err(negative_argument("MID", "length"));
             }
@@ -778,7 +804,15 @@ fn ruby_sub(original: &str, search: &str, replacement: &str) -> String {
     format!("{}{}{}", pre, rep, post)
 }
 
-fn call_lambda(b: Builtin, args: Vec<Value>) -> Result<Value> {
+fn call_lambda(b: Builtin, args: Vec<Value>, v35: bool) -> Result<Value> {
+    let ensure_numeric = numeric_fn(v35);
+    let add = |a: &Value, b: &Value| {
+        if v35 {
+            crate::compat35::arith(BinOp::Add, a, b)
+        } else {
+            num::add_values(a, b)
+        }
+    };
     match b {
         Builtin::Abs => {
             let n = ensure_numeric(args.first().unwrap_or(&Value::Nil))?;
@@ -827,18 +861,25 @@ fn call_lambda(b: Builtin, args: Vec<Value>) -> Result<Value> {
                 Builtin::Mul => {
                     let mut product = Value::from(1);
                     for n in &numbers {
-                        product = num::binop_values(BinOp::Mul, &product, n)?;
-                        num::check_limits(&product)?;
+                        if v35 {
+                            product = crate::compat35::arith(BinOp::Mul, &product, n)?;
+                        } else {
+                            product = num::binop_values(BinOp::Mul, &product, n)?;
+                            num::check_limits(&product)?;
+                        }
                     }
                     Ok(product)
                 }
                 _ => {
                     let mut sum = Value::from(0);
                     for n in &numbers {
-                        sum = num::add_values(&sum, n)?;
+                        sum = add(&sum, n)?;
                     }
                     if b == Builtin::Sum {
                         return Ok(sum);
+                    }
+                    if v35 {
+                        return crate::compat35::average(&sum, numbers.len());
                     }
                     let total = Num::of(&sum).expect("numeric").to_decimal()?;
                     Ok(Value::Decimal(
@@ -885,6 +926,13 @@ fn call_lambda(b: Builtin, args: Vec<Value>) -> Result<Value> {
         }
         Builtin::RoundDown | Builtin::RoundUp => {
             let precision = args.get(1).cloned().unwrap_or(Value::from(0));
+            if v35 {
+                return crate::compat35::directed_rounding(
+                    args.first().unwrap_or(&Value::Nil),
+                    &precision,
+                    b == Builtin::RoundUp,
+                );
+            }
             directed_rounding(
                 args.first().unwrap_or(&Value::Nil),
                 &precision,
@@ -1137,7 +1185,8 @@ fn math_name(m: MathFn) -> &'static str {
         .unwrap_or("math")
 }
 
-fn call_math(m: MathFn, values: &[Value]) -> Result<Value> {
+fn call_math(m: MathFn, values: &[Value], v35: bool) -> Result<Value> {
+    let ensure_numeric = numeric_fn(v35);
     let numbers = values
         .iter()
         .map(ensure_numeric)

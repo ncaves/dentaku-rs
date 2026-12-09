@@ -162,11 +162,18 @@ pub(crate) struct Parser<'a> {
     arities: Vec<usize>,
     lookup: FunctionLookup<'a>,
     case_sensitive: bool,
+    /// dentaku 3.5 parser rules
+    v35: bool,
     skip_indices: Vec<usize>,
 }
 
 impl<'a> Parser<'a> {
-    pub fn new(input: Vec<Token>, lookup: FunctionLookup<'a>, case_sensitive: bool) -> Self {
+    pub fn new(
+        input: Vec<Token>,
+        lookup: FunctionLookup<'a>,
+        case_sensitive: bool,
+        v35: bool,
+    ) -> Self {
         Parser {
             input,
             output: Vec::new(),
@@ -174,6 +181,7 @@ impl<'a> Parser<'a> {
             arities: Vec::new(),
             lookup,
             case_sensitive,
+            v35,
             skip_indices: Vec::new(),
         }
     }
@@ -250,7 +258,7 @@ impl<'a> Parser<'a> {
             return Err(Error::invalid_statement());
         }
         let args = self.output.split_off(output_size - args_size);
-        let node = build(operation, args)?;
+        let node = build(operation, args, self.v35)?;
         self.output.push(node);
         Ok(())
     }
@@ -479,6 +487,13 @@ impl<'a> Parser<'a> {
                         self.consume(2)?;
                         self.bump_arity();
                     }
+                    _ if self.v35 => {
+                        // 3.5: only right after the switch operand
+                        if matches!(self.operations.last(), Some(Op::Case)) {
+                            self.operations.push(Op::CaseSwitch);
+                            self.consume(2)?;
+                        }
+                    }
                     None => {
                         self.consume_until(&[Op::Case])?;
                         self.operations.push(Op::CaseSwitch);
@@ -522,8 +537,20 @@ impl<'a> Parser<'a> {
         match token {
             GroupingTok::Open => {
                 if lookahead.is_some_and(Token::has_close_value) {
-                    // empty grouping (function with zero arguments)
-                    self.skip_indices.push(index + 1);
+                    // empty grouping (function with zero arguments); 3.5 skips the
+                    // *first* token equal to the lookahead (`tokens.index`), which
+                    // is not always the one that follows
+                    let skip = if self.v35 {
+                        let la = lookahead.cloned();
+                        self.input
+                            .iter()
+                            .position(|t| la.as_ref().is_some_and(|l| same_token(t, l)))
+                    } else {
+                        Some(index + 1)
+                    };
+                    if let Some(i) = skip {
+                        self.skip_indices.push(i);
+                    }
                     self.arities.pop();
                     self.consume(0)?;
                 } else {
@@ -569,7 +596,16 @@ impl<'a> Parser<'a> {
 }
 
 /// `operation.new(*args)`
-fn build(op: Op, mut args: Vec<Node>) -> Result<Node> {
+/// `Token#==`: same category and value (only used for closing tokens)
+fn same_token(a: &Token, b: &Token) -> bool {
+    match (a, b) {
+        (Token::Grouping(x), Token::Grouping(y)) => x == y,
+        (Token::Case(x), Token::Case(y)) => x == y,
+        _ => false,
+    }
+}
+
+fn build(op: Op, mut args: Vec<Node>, v35: bool) -> Result<Node> {
     // Ruby's `operation.new(*args)` raises ArgumentError on a wrong count
     let fixed = match op {
         Op::Arith(_)
@@ -602,10 +638,10 @@ fn build(op: Op, mut args: Vec<Node>) -> Result<Node> {
     Ok(match op {
         Op::Arith(a) => {
             let (l, r) = (take(0), take(1));
-            Node::arithmetic(a, l, r)?
+            Node::arithmetic(a, l, r, v35)?
         }
-        Op::Percentage => Node::percentage(take(0))?,
-        Op::Negate => Node::negation(take(0))?,
+        Op::Percentage => Node::percentage(take(0), v35)?,
+        Op::Negate => Node::negation(take(0), v35)?,
         Op::Bit(b) => {
             let (l, r) = (take(0), take(1));
             Node::Bitwise {
@@ -624,17 +660,17 @@ fn build(op: Op, mut args: Vec<Node>) -> Result<Node> {
         }
         Op::And => {
             let (l, r) = (take(0), take(1));
-            Node::combinator("and", l, r)?
+            Node::combinator("and", l, r, v35)?
         }
         Op::Or => {
             let (l, r) = (take(0), take(1));
-            Node::combinator("or", l, r)?
+            Node::combinator("or", l, r, v35)?
         }
         Op::Xor => {
             let (l, r) = (take(0), take(1));
-            Node::combinator("xor", l, r)?
+            Node::combinator("xor", l, r, v35)?
         }
-        Op::Not => Node::not(take(0))?,
+        Op::Not => Node::not(take(0), v35)?,
         Op::Func(def) => functions::build(def, args)?,
         Op::Case => Node::case(args)?,
         Op::CaseWhen => Node::CaseWhen(Box::new(take(0))),

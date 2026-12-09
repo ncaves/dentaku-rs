@@ -34,6 +34,7 @@
 
 mod ast;
 mod calculator;
+mod compat35;
 mod datetime;
 mod decimal;
 mod error;
@@ -47,7 +48,7 @@ use std::cell::RefCell;
 
 pub use ast::{Entry, Node, Type};
 pub use calculator::{
-    add_global_function, set_aliases, Aliases, Bindings, Calculator, CalculatorOptions,
+    add_global_function, set_aliases, Aliases, Bindings, Calculator, CalculatorOptions, Dialect,
 };
 pub use decimal::Decimal;
 pub use error::{ArgumentReason, Error, ErrorKind, ParseReason, TokenizerReason};
