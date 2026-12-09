@@ -122,10 +122,6 @@ scanner_regex!(re_double_quoted, r#""[^"]*""#);
 scanner_regex!(re_single_quoted, r"'[^']*'");
 scanner_regex!(re_negate, r"-");
 scanner_regex!(re_combinator, r"(?:and|or|xor|&&|\|\|)[ \t\r\n\f\v]");
-scanner_regex!(
-    re_logical_not,
-    r"not(?=[ \t\r\n\f\v])(?![ \t\r\n\f\v]*\()|!(?!=)"
-);
 scanner_regex!(re_operator, r"\^|\+|-|\*|/|%|\||&|<<|>>");
 scanner_regex!(re_grouping, r"\(|\)|,");
 scanner_regex!(re_array, r"\{|\}|,");
@@ -134,7 +130,8 @@ scanner_regex!(re_member_access, r"\.[\p{Alphabetic}_]\w*");
 scanner_regex!(re_case, r"(?:case|end|then|when|else)\b");
 scanner_regex!(re_comparator, r"<=|>=|!=|<>|<|>|==|=");
 scanner_regex!(re_boolean, r"(?:true|false)\b");
-scanner_regex!(re_function, r"\w+!?[ \t\r\n\f\v]*\(");
+// Ruby's \w is ASCII-only (unlike [[:word:]] and \b, which are Unicode)
+scanner_regex!(re_function, r"[A-Za-z0-9_]+!?[ \t\r\n\f\v]*\(");
 scanner_regex!(re_identifier, r"[\w.]+\b");
 scanner_regex!(re_quoted_identifier, r"`[^`]*`");
 
@@ -148,6 +145,76 @@ fn find<'t>(re: &Regex, s: &'t str) -> Option<&'t str> {
         Ok(Some(m)) if m.start() == 0 => Some(m.as_str()),
         _ => None,
     }
+}
+
+/// Scanners ending in `\b` (Unicode word boundary) cannot use the regex
+/// crate's DFA and would re-scan the whole remaining input on every token.
+/// Their matches only contain word characters, dots and (numbers) an exponent
+/// sign, so running them on that run plus the next character (the one `\b`
+/// looks at) gives the same result in time proportional to the token.
+fn word_window(s: &str, exponent_sign: bool) -> &str {
+    let mut prev = None;
+    let mut end = s.len();
+    for (i, c) in s.char_indices() {
+        let ok = c.is_alphanumeric()
+            || c == '_'
+            || c == '.'
+            || !c.is_ascii()
+            || (exponent_sign && (c == '+' || c == '-') && matches!(prev, Some('e') | Some('E')));
+        if !ok {
+            end = i;
+            break;
+        }
+        prev = Some(c);
+    }
+    let next = s[end..].chars().next().map_or(0, char::len_utf8);
+    &s[..end + next]
+}
+
+fn find_word<'t>(re: &Regex, s: &'t str, exponent_sign: bool) -> Option<&'t str> {
+    find(re, word_window(s, exponent_sign))
+}
+
+/// At most `max` bytes of `s` (on a char boundary). Scanners with look-around
+/// run on fancy-regex's backtracking engine, which would otherwise retry the
+/// anchored pattern at every position of the remaining input; their matches
+/// are short, so a small window is equivalent and keeps tokenizing linear.
+fn window(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn is_ruby_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0B' | '\x0C')
+}
+
+/// `not(?=\s)(?!\s*\()|!(?!=)` (case-insensitive), without regex backtracking.
+fn logical_not_len(rest: &str) -> Option<usize> {
+    if let Some(after) = rest.strip_prefix('!') {
+        return if after.starts_with('=') {
+            None
+        } else {
+            Some(1)
+        };
+    }
+    let head = rest.get(..3)?;
+    if !head.eq_ignore_ascii_case("not") {
+        return None;
+    }
+    let after = &rest[3..];
+    if !after.starts_with(is_ruby_space) {
+        return None;
+    }
+    if after.trim_start_matches(is_ruby_space).starts_with('(') {
+        return None;
+    }
+    Some(3)
 }
 
 /// `operand_expected?(last_token)`: `-` is a negation and `not` a prefix operator.
@@ -175,24 +242,24 @@ fn scan(
     last: Option<&Token>,
     raw_date_literals: bool,
 ) -> Result<Option<(usize, Vec<Token>)>> {
-    if let Some(m) = find(re_null(), rest) {
+    if let Some(m) = find_word(re_null(), rest, false) {
         return Ok(Some((m.len(), vec![Token::Null])));
     }
     if let Some(m) = find(re_whitespace(), rest) {
         return Ok(Some((m.len(), vec![Token::Whitespace])));
     }
     if raw_date_literals {
-        if let Some(m) = find(re_datetime(), rest) {
+        if let Some(m) = find(re_datetime(), window(rest, 64)) {
             let dt = crate::datetime::parse_time(m)?;
             return Ok(Some((m.len(), vec![Token::DateTime(Value::DateTime(dt))])));
         }
     }
-    if let Some(m) = find(re_numeric(), rest) {
+    if let Some(m) = find_word(re_numeric(), rest, true) {
         if let Some(v) = crate::num::parse_numeric_string(m) {
             return Ok(Some((m.len(), vec![Token::Numeric(v)])));
         }
     }
-    if let Some(m) = find(re_hexadecimal(), rest) {
+    if let Some(m) = find_word(re_hexadecimal(), rest, false) {
         if let Some(v) = crate::num::parse_hexadecimal_string(m) {
             return Ok(Some((m.len(), vec![Token::Numeric(v)])));
         }
@@ -219,8 +286,8 @@ fn scan(
         }
     }
     if operand_expected(last) {
-        if let Some(m) = find(re_logical_not(), rest) {
-            return Ok(Some((m.len(), vec![Token::Combinator(CombinatorTok::Not)])));
+        if let Some(len) = logical_not_len(rest) {
+            return Ok(Some((len, vec![Token::Combinator(CombinatorTok::Not)])));
         }
     }
     if let Some(m) = find(re_operator(), rest) {
@@ -277,7 +344,7 @@ fn scan(
             )));
         }
     }
-    if let Some(m) = find(re_case(), rest) {
+    if let Some(m) = find_word(re_case(), rest, false) {
         let c = match m.to_lowercase().as_str() {
             "case" => CaseTok::Open,
             "end" => CaseTok::Close,
@@ -298,7 +365,7 @@ fn scan(
         };
         return Ok(Some((m.len(), vec![Token::Comparator(c)])));
     }
-    if let Some(m) = find(re_boolean(), rest) {
+    if let Some(m) = find_word(re_boolean(), rest, false) {
         return Ok(Some((
             m.len(),
             vec![Token::Logical(m.trim().eq_ignore_ascii_case("true"))],
@@ -311,7 +378,7 @@ fn scan(
             vec![Token::Function(name), Token::Grouping(GroupingTok::Open)],
         )));
     }
-    if let Some(m) = find(re_identifier(), rest) {
+    if let Some(m) = find_word(re_identifier(), rest, false) {
         return Ok(Some((
             m.len(),
             vec![Token::Identifier(m.trim().to_string())],
@@ -524,5 +591,25 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&t[0], Token::Function(n) if n == "round"));
+    }
+
+    #[test]
+    fn long_formulas_tokenize_in_linear_time() {
+        let f = (0..5000)
+            .map(|i| format!("concepto_{}", i))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let t = std::time::Instant::now();
+        assert_eq!(toks(&f).len(), 9999);
+        assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn unicode_identifiers_like_ruby() {
+        assert!(matches!(&toks("ñandú + 1")[0], Token::Identifier(n) if n == "ñandú"));
+        assert!(matches!(&toks("5ñ")[0], Token::Identifier(n) if n == "5ñ"));
+        assert!(matches!(&toks("1.5km")[1], Token::Identifier(n) if n == ".5km"));
+        // \w is ASCII in Ruby: `días(` is not a function call
+        assert!(matches!(&toks("días(1)")[0], Token::Identifier(n) if n == "días"));
     }
 }

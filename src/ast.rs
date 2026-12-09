@@ -2,6 +2,7 @@
 //! parse-time type validation the Ruby constructors perform.
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
@@ -311,15 +312,15 @@ impl Node {
     // ---------------------------------------------------------- constructors
 
     fn valid_arith_operand(n: &Node) -> bool {
-        !n.static_dependencies().is_empty()
-            || matches!(
-                n.node_type(),
-                None | Some(Type::Numeric) | Some(Type::Integer) | Some(Type::Array)
-            )
+        // type first: it is cheap, the static dependency walk is not
+        matches!(
+            n.node_type(),
+            None | Some(Type::Numeric) | Some(Type::Integer) | Some(Type::Array)
+        ) || !n.static_dependencies().is_empty()
     }
 
     fn valid_logical_operand(n: &Node) -> bool {
-        !n.static_dependencies().is_empty() || n.node_type() == Some(Type::Logical)
+        n.node_type() == Some(Type::Logical) || !n.static_dependencies().is_empty()
     }
 
     pub(crate) fn arithmetic(op: ArithOp, left: Node, right: Node) -> Result<Node> {
@@ -358,7 +359,7 @@ impl Node {
     }
 
     pub(crate) fn negation(child: Node) -> Result<Node> {
-        if !(!child.static_dependencies().is_empty() || child.node_type() == Some(Type::Numeric)) {
+        if !(child.node_type() == Some(Type::Numeric) || !child.static_dependencies().is_empty()) {
             return Err(node_invalid(
                 "Dentaku::AST::Negation requires numeric operands".into(),
             ));
@@ -461,13 +462,16 @@ impl Node {
                 Some(Entry::Value(_)) => vec![],
                 None => vec![name.clone()],
             },
-            Node::Arithmetic { left, right, .. }
-            | Node::Bitwise { left, right, .. }
-            | Node::Comparator { left, right, .. }
-            | Node::Xor(left, right) => {
-                let mut d = left.dependencies(scope);
-                d.extend(right.dependencies(scope));
-                uniq(d)
+            Node::Arithmetic { .. }
+            | Node::Bitwise { .. }
+            | Node::Comparator { .. }
+            | Node::Xor(..) => {
+                // `(left.dependencies + right.dependencies).uniq` at every level;
+                // collected in one pass so long chains (`a + b + ... + z`) stay linear
+                let mut out = Vec::new();
+                let mut seen = HashSet::new();
+                self.collect_binary_dependencies(scope, &mut out, &mut seen);
+                out
             }
             Node::And(left, right) => combinator_dependencies(true, left, right, scope),
             Node::Or(left, right) => combinator_dependencies(false, left, right, scope),
@@ -491,6 +495,49 @@ impl Node {
                 else_branch,
             } => case_dependencies(switch, conditions, else_branch.as_deref(), self, scope),
             Node::Function { def, args } => functions::dependencies(def, args, scope),
+        }
+    }
+
+    /// Dependencies of nested binary operations, de-duplicated in order of
+    /// first appearance (same result as Ruby's `uniq` at each level).
+    fn collect_binary_dependencies(
+        &self,
+        scope: &Scope<'_>,
+        out: &mut Vec<String>,
+        seen: &mut HashSet<String>,
+    ) {
+        // iterative over the left spine: long chains are left-deep
+        let mut spine: Vec<&Node> = Vec::new();
+        let mut node = self;
+        loop {
+            match node {
+                Node::Arithmetic { left, right, .. }
+                | Node::Bitwise { left, right, .. }
+                | Node::Comparator { left, right, .. }
+                | Node::Xor(left, right) => {
+                    spine.push(right);
+                    node = left;
+                }
+                leaf => {
+                    spine.push(leaf);
+                    break;
+                }
+            }
+        }
+        for n in spine.into_iter().rev() {
+            match n {
+                Node::Arithmetic { .. }
+                | Node::Bitwise { .. }
+                | Node::Comparator { .. }
+                | Node::Xor(..) => n.collect_binary_dependencies(scope, out, seen),
+                other => {
+                    for d in other.dependencies(scope) {
+                        if seen.insert(d.clone()) {
+                            out.push(d);
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -197,11 +197,6 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub(crate) fn uniq(v: Vec<String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(v.len());
-    for s in v {
-        if !out.contains(&s) {
-            out.push(s);
-        }
-    }
-    out
+    let mut seen = std::collections::HashSet::with_capacity(v.len());
+    v.into_iter().filter(|s| seen.insert(s.clone())).collect()
 }
