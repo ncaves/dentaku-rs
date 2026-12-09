@@ -3,9 +3,12 @@ name = "dentaku"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.70"
-description = "Rust port of the Dentaku formula evaluator (Ruby gem v4.2.1): same formula syntax, same semantics."
+description = "Rust port of the dentaku Ruby gem by Solomon White (github.com/rubysolo/dentaku): same formula syntax, same semantics."
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/ncaves/dentaku-rs"
+authors = ["Nicolas Cuevas"]
+keywords = ["formula", "calculator", "expression", "dentaku", "evaluator"]
 
 [dependencies]
 num-bigint = "0.4"

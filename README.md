@@ -1,5 +1,12 @@
 # dentaku (Rust)
 
+> **Créditos:** este proyecto es un port a Rust de **[dentaku](https://github.com/rubysolo/dentaku)**,
+> la gema Ruby creada por [Solomon White (@rubysolo)](https://github.com/rubysolo) y sus
+> [contribuidores](https://github.com/rubysolo/dentaku/graphs/contributors).
+> Todo el diseño del lenguaje de fórmulas, el tokenizer, el parser, las reglas de evaluación,
+> las funciones built-in y los casos de prueba provienen de ese trabajo; este repo solo los
+> reimplementa en Rust. Si usas Ruby, usa la gema original. ¡Gracias a sus autores!
+
 Port a Rust de la gema Ruby [dentaku](https://github.com/rubysolo/dentaku) **v4.2.1**.
 Acepta exactamente la misma sintaxis de fórmulas y reproduce su semántica:
 
@@ -73,3 +80,8 @@ let r = calc.solve_strict([("a", "b + 1"), ("b", "manzanas * 2")])?;
 ## Tests
 
 `cargo test` corre los tests de paridad (`tests/parity.rs`) portados de los specs de la gema.
+
+## Licencia
+
+MIT. Incluye el aviso de copyright de la gema original (© 2012 Solomon White), de la que este
+proyecto es una obra derivada. Ver [LICENSE](LICENSE).

@@ -1,7 +1,10 @@
 //! # dentaku
 //!
-//! A Rust port of the [Dentaku](https://github.com/rubysolo/dentaku) Ruby gem
-//! (v4.2.1): it parses and evaluates the **same formulas** with the **same
+//! A Rust port of the [dentaku](https://github.com/rubysolo/dentaku) Ruby gem
+//! (v4.2.1) by Solomon White and contributors, released under the MIT License.
+//! The formula language, tokenizer, parser, evaluation rules, built-in
+//! functions and parity tests all come from the original gem; this crate
+//! re-implements them in Rust. It parses and evaluates the **same formulas** with the **same
 //! semantics** (operator precedence, Integer/BigDecimal/Float arithmetic,
 //! short-circuiting, built-in functions, CASE statements, nested data, ...).
 //!
