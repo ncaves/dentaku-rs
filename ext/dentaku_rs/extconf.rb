@@ -7,7 +7,11 @@ require "fileutils"
 require "rbconfig"
 
 root = File.expand_path("../..", __dir__)
-cargo = ENV.fetch("CARGO", "cargo")
+cargo = ENV["CARGO"] || begin
+  in_path = ENV["PATH"].to_s.split(File::PATH_SEPARATOR).any? { |d| File.executable?(File.join(d, "cargo")) }
+  home = File.join(Dir.home, ".cargo", "bin", "cargo")
+  in_path || !File.executable?(home) ? "cargo" : home
+end
 ok = system(cargo, "build", "--release", "--locked", "-p", "dentaku_ffi", chdir: root) ||
      system(cargo, "build", "--release", "-p", "dentaku_ffi", chdir: root)
 abort "dentaku_rs: `cargo build` failed (is Rust installed? https://rustup.rs)" unless ok
