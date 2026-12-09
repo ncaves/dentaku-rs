@@ -1,0 +1,22 @@
+[package]
+name = "dentaku"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Rust port of the Dentaku formula evaluator (Ruby gem v4.2.1): same formula syntax, same semantics."
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+indexmap = "2"
+fancy-regex = "0.13"
+chrono = { version = "0.4.31", default-features = false, features = ["clock", "std"] }
+libm = "0.2"
+serde_json = { version = "1", optional = true, features = ["preserve_order"] }
+
+[features]
+default = ["json"]
+json = ["dep:serde_json"]
