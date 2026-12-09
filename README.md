@@ -82,6 +82,33 @@ let r = calc.solve_strict([("a", "b + 1"), ("b", "manzanas * 2")])?;
 `Array`, `Hash`, `Date`, `DateTime`, `Duration`. `==` entre valores sigue la semántica de Ruby (`1 == 1.0`).
 `Display` imprime decimales en notación plana (`2.5`); `to_ruby_s()` da el `to_s` de Ruby (`0.25e1`).
 
+## Gema Ruby (`dentaku_rs`): usar el motor Rust desde Rails
+
+El repo también es una gema que **reemplaza `Dentaku::Calculator`** por la versión Rust, sin tocar el
+resto de dentaku (AST, `FunctionRegistry`, clases de error), así el código existente no cambia:
+
+```ruby
+# Gemfile (requiere Rust/cargo en la máquina que hace `bundle install`)
+gem "dentaku"   # se mantiene: AST, errores, validaciones
+gem "dentaku_rs", git: "https://github.com/ncaves/dentaku-rs", require: "dentaku_rs/replace"
+```
+
+```ruby
+calc = Dentaku::Calculator.new            # => DentakuRs::Calculator (Rust)
+calc.add_function(:doble, :numeric, ->(x) { x * 2 })   # las funciones propias se ejecutan en Ruby
+calc.store(precio: 100)
+calc.evaluate!("doble(precio) * 1.5")     # => 0.3e3 (BigDecimal, igual que dentaku)
+Dentaku::RubyCalculator                   # la calculadora Ruby original sigue disponible
+```
+
+- El dialecto se elige solo según la versión de dentaku instalada (3.5.x → `Dialect::Dentaku35`);
+  se puede forzar con `DentakuRs.dialect = "4.2"` o `Dentaku::Calculator.new(dialect: "3.5")`.
+- Devuelve los mismos tipos (`Integer`, `BigDecimal`, `Float`, `Date`/`DateTime`) y lanza las mismas
+  excepciones (`Dentaku::UnboundVariableError`, `Dentaku::ParseError`, ..., y las de Ruby como `NoMethodError`).
+- `ast`, `store_formula` y lo no portado se delegan a la calculadora Ruby original.
+- Usa `fiddle` (stdlib) sobre `libdentaku_ffi` (crate `ffi/`): no necesita compilar C ni `libclang`.
+- Tests: `cargo build --release -p dentaku_ffi && ruby -Ilib test/dentaku_rs_test.rb`.
+
 ## Diferencias conocidas con la gema
 
 - `Integer ** -n` devuelve un `Decimal` (Ruby devuelve `Rational`); `fecha - fecha` devuelve días como

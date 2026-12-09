@@ -394,6 +394,17 @@ impl Calculator {
         self.evaluate_entries(expression, &overlay, true)
     }
 
+    /// Evaluates in permissive mode (like `evaluate`, so e.g. `MAP` turns item
+    /// errors into `nil`) but reports the error instead of returning `nil`.
+    pub fn try_evaluate<B: Bindings + ?Sized>(
+        &self,
+        expression: &str,
+        data: &B,
+    ) -> std::result::Result<Value, Error> {
+        let overlay = self.to_entries(data.bindings());
+        self.evaluate_entries(expression, &overlay, false)
+    }
+
     /// `calculator.evaluate(expression, data)`: returns `nil` (`Value::Nil`) on errors.
     pub fn evaluate<B: Bindings + ?Sized>(&self, expression: &str, data: &B) -> Value {
         self.evaluate_with(expression, data, |_, _| Value::Nil)

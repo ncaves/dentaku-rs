@@ -1,2 +1,3 @@
 /target
-Cargo.lock
+/lib/dentaku_rs/libdentaku_ffi.*
+*.gem

@@ -23,3 +23,10 @@ serde_json = { version = "1", optional = true, features = ["preserve_order", "fl
 [features]
 default = ["json"]
 json = ["dep:serde_json"]
+
+[workspace]
+members = [".", "ffi"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

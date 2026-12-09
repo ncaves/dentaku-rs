@@ -1,0 +1,16 @@
+[package]
+name = "dentaku_ffi"
+version = "0.1.0"
+edition = "2021"
+description = "C ABI over dentaku-rs, used by the dentaku_rs Ruby gem (JSON in, JSON out)."
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dentaku = { path = "..", features = ["json"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = "2"
+chrono = { version = "0.4.31", default-features = false, features = ["clock", "std"] }
