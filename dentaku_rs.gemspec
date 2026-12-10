@@ -16,6 +16,13 @@ Gem::Specification.new do |spec|
   spec.homepage = "https://github.com/ncaves/dentaku-rs"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 2.7.0"
+  spec.metadata = {
+    "source_code_uri" => "https://github.com/ncaves/dentaku-rs",
+    "bug_tracker_uri" => "https://github.com/ncaves/dentaku-rs/issues",
+    "documentation_uri" => "https://github.com/ncaves/dentaku-rs#readme",
+    "original_project_uri" => "https://github.com/rubysolo/dentaku",
+    "rubygems_mfa_required" => "true",
+  }
 
   spec.files = Dir[
     "lib/**/*.rb", "ext/**/*.rb", "Cargo.toml", "Cargo.lock", "src/**/*.rs", "ffi/Cargo.toml", "ffi/src/**/*.rs",
