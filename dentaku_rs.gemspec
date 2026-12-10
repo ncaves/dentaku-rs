@@ -32,5 +32,5 @@ Gem::Specification.new do |spec|
   spec.extensions = ["ext/dentaku_rs/extconf.rb"]
 
   # error classes, AST and FunctionRegistry still come from the Ruby gem
-  spec.add_dependency "dentaku", ">= 3.5"
+  spec.add_dependency "dentaku", ">= 3.5", "< 5"
 end
